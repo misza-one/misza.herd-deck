@@ -1,0 +1,50 @@
+--- a/src/client/shell.rs
++++ b/src/client/shell.rs
+@@ -2,3 +2,5 @@
+ 
++#[cfg(target_os = "linux")]
++pub(super) mod deck;
+ mod actions;
+ mod agent_sidebar;
+--- a/src/client/events.rs
++++ b/src/client/events.rs
+@@ -4,3 +4,5 @@
+ pub(super) enum ClientLoopEvent {
++    #[cfg(target_os = "linux")]
++    Deck(shell::deck::Request),
+     #[cfg(unix)]
+     StdinInput(Vec<u8>),
+--- a/src/client/mod.rs
++++ b/src/client/mod.rs
+@@ -665,4 +665,8 @@
+     let mut pending_catalog: Option<Result<Vec<endpoint::SavedSshEndpoint>, String>> = None;
++    #[cfg(target_os = "linux")]
++    let mut deck_pending = None;
+     if state.shell.is_some() && !is_remote_client && state.attach_escape.is_none() {
++        #[cfg(target_os = "linux")]
++        shell::deck::listen(event_tx.clone()).map_err(ClientError::ConnectionFailed)?;
+         catalog_reload::watch_profiles(event_tx.clone(), should_quit.clone());
+     }
+@@ -679,3 +683,10 @@
+     while !should_quit.load(Ordering::Acquire) {
++        #[cfg(target_os = "linux")]
++        if deck_pending.is_some() {
++            let ready = pending_activation.is_none() && scheduled_activation.is_none()
++                && !state.presentation_frozen && write_stream.active_surface_available();
++            shell::deck::observe(&mut deck_pending, state.shell.as_ref(), ready);
++        }
++
+         if pending_activation.is_none() {
+             if let Some(reload) = pending_catalog.take() {
+@@ -826,3 +837,11 @@
+         match event {
++            #[cfg(target_os = "linux")]
++            ClientLoopEvent::Deck(request) => {
++                if let Some(shell) = state.shell.as_ref() {
++                    if let Some(event) = shell::deck::handle(request, shell, &endpoint_catalog.ssh, &mut deck_pending) {
++                        scheduled_activation = Some(event);
++                    }
++                }
++            }
+             ClientLoopEvent::EndpointCatalog(reload) => pending_catalog = Some(reload),
+             #[cfg(unix)]

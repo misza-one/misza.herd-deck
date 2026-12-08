@@ -1,15 +1,15 @@
 {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "id": "com_misza_herd",
     "name": "Misza Herd",
     "app-version": "1.5.0",
     "author": "misza",
     "github": "https://github.com/misza-one/misza.herd-deck",
     "descriptions": {
-        "en_US": "Show live HerdR agents on StreamController keys, mirroring Omaherd attention states. Press a key to jump to the agent."
+        "en_US": "A priority dashboard and machine pages for a single local Herdr window. Select a machine or jump straight to its agent."
     },
     "short-descriptions": {
-        "en_US": "Live HerdR agent slots."
+        "en_US": "One Herdr window, all your machines."
     },
     "tags": ["herdr", "agents", "omarchy"],
     "minimum-app-version": "1.5.0b1"

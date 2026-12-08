@@ -1,14 +1,34 @@
-"""72×72 key art: project is the hero, kind is the color, status is motion."""
+"""Static 144 px artwork, downsampled by StreamController for the deck."""
 
 from __future__ import annotations
 
-import math
 import os
 from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .dashboard import Tile
+
 SIZE = 144
+SURFACE = "#10141a"
+ALERT = "#ff6433"
+INK = "#14181d"
+# Body, status band, band lettering. Brightness also distinguishes RUN from IDLE.
+AGENT_PALETTE = {
+    "blocked": (ALERT, "#481610", "#ffffff"),
+    "done": (SURFACE, "#f0d47a", INK),
+    "working": ("#092635", "#39daff", INK),
+    "idle": (SURFACE, "#303942", "#d1dae3"),
+}
+UNKNOWN_PALETTE = (SURFACE, "#c2cfde", INK)
+NAV_FACES = {
+    "home": "#593888",
+    "prev_agents": "#204879",
+    "next_agents": "#204879",
+    "next_hosts": "#175952",
+}
+HOST_FACES = ("#24486b", "#165241", "#663551", "#41416c", "#574321", "#29575b")
+
 KIND_COLORS = {
     "pi": (244, 114, 182),
     "claude": (224, 145, 90),
@@ -33,31 +53,12 @@ KIND_COLORS = {
     "qwen": (129, 140, 248),
     "maki": (253, 164, 175),
 }
-STATUS_BAR = {
-    "blocked": (220, 68, 68),
-    "done": (232, 196, 64),
-    "working": (90, 102, 118),
-    "idle": (58, 62, 70),
-}
 FONTS = [
     "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/noto/NotoSans-Bold.ttf",
     "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
 ]
-BRANCH_SCROLL_PX_SEC = 34
-
-
-def breath(now: float) -> float:
-    # Same period as Omaherd's working dots (~1.9s), wider swing so the
-    # LCD actually reads as a pulse instead of a flicker.
-    phase = (now % 1.9) / 1.9
-    return 0.18 + 0.82 * (0.5 + 0.5 * math.cos(phase * 2 * math.pi))
-
-
-def breath_step(now: float) -> int:
-    return int(round(breath(now) * 10))
-
 
 @lru_cache(maxsize=16)
 def _font(size: int):
@@ -67,148 +68,105 @@ def _font(size: int):
     return ImageFont.load_default()
 
 
-def _mix(a, b, t: float):
-    t = max(0.0, min(1.0, t))
-    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+def _label(draw, text, y, size, color, *, width=130):
+    """Keep the text inside the hardware key even for unbroken project/host names."""
+    text = text[:48]  # No 72 px key can fit more; bound font shaping on external labels.
+    for point in range(size, 17, -2):
+        font = _font(point)
+        if draw.textlength(text, font=font) <= width:
+            break
+    else:
+        font = _font(18)
+        if draw.textlength(text, font=font) > width:
+            while text and draw.textlength(text + "…", font=font) > width:
+                text = text[:-1]
+            text += "…"
+    draw.text((SIZE // 2, y), text, font=font, anchor="mm", fill=color)
 
 
-def _kind_rgb(kind: str):
-    return KIND_COLORS.get(kind, (226, 232, 240))
+def _navigation_icon(draw, role, ink):
+    if role == "home":
+        for x in (51, 76):
+            for y in (10, 35):
+                draw.rectangle((x, y, x + 17, y + 17), fill=ink)
+    elif role == "next_hosts":
+        # A stack of pages, not the Next agent arrow.
+        draw.line(((44, 40), (44, 10), (83, 10)), fill=ink, width=5)
+        draw.line(((52, 48), (52, 18), (91, 18)), fill=ink, width=5)
+        draw.rectangle((60, 26, 100, 54), outline=ink, width=5)
+    elif role == "switch":
+        draw.ellipse((54, 14, 90, 50), outline=ink, width=5)
+        draw.ellipse((67, 27, 77, 37), fill=ink)
+        for line in ((72, 7, 72, 18), (72, 46, 72, 57), (47, 32, 58, 32), (86, 32, 97, 32)):
+            draw.line(line, fill=ink, width=5)
+    elif role == "machine":
+        for y in (13, 36):
+            draw.rounded_rectangle((45, y, 99, y + 17), radius=3, outline=ink, width=4)
+            draw.rectangle((84, y + 6, 90, y + 11), fill=ink)
+    else:
+        dx = -1 if role == "prev_agents" else 1
+        arrow = ((-29, -5), (4, -5), (4, -20), (31, 0), (4, 20), (4, 5), (-29, 5))
+        draw.polygon([(72 + dx * x, 32 + y) for x, y in arrow], fill=ink)
 
 
-def _project_lines(name: str) -> list[str]:
-    text = " ".join(str(name or "project").replace("_", " ").split())
-    if len(text) <= 10:
-        return [text]
-    parts = text.split()
-    if len(parts) >= 2:
-        mid = max(1, len(parts) // 2)
-        return [" ".join(parts[:mid])[:12], " ".join(parts[mid:])[:12]]
-    return [text[:10], text[10:20]]
-
-
-def _fit(draw: ImageDraw.ImageDraw, lines: list[str], max_width: int, start: int = 36) -> tuple:
-    for size in range(start, 16, -2):
-        font = _font(size)
-        widths = [draw.textbbox((0, 0), line, font=font)[2] for line in lines]
-        if max(widths) <= max_width:
-            return font, size
-    return _font(16), 16
-
-
-def _luma(rgb) -> float:
-    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
-
-
-def _outlined(draw, xy, text, font, fill, outline, width=3):
-    # Native stroke: one pass instead of (2w+1)^2 offset draws, which cost
-    # 25-120 ms per frame on GTK's main loop.
-    draw.text(xy, text, font=font, fill=fill, stroke_width=width, stroke_fill=outline)
-
-
-@lru_cache(maxsize=64)
-def branch_scrolls(branch: str) -> bool:
-    """True when the branch is wider than the key and has to marquee."""
-    text = " ".join(str(branch or "").split())
-    if not text:
-        return False
-    draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
-    box = draw.textbbox((0, 0), text, font=_font(26))
-    return box[2] - box[0] > SIZE - 12
-
-
-def _draw_branch(draw: ImageDraw.ImageDraw, branch: str, now: float, y: int, rgb, ink, halo) -> int:
-    text = " ".join(str(branch or "").split())
-    if not text:
-        return y
-    font = _font(26)
-    box = draw.textbbox((0, 0), text, font=font)
-    width = box[2] - box[0]
-    height = box[3] - box[1]
-    color = _mix(rgb, ink, 0.12)
-    if width <= SIZE - 12:
-        x = (SIZE - width) // 2
-        _outlined(draw, (x, y), text, font, color + (255,), halo + (255,), 3)
-        return y + height + 8
-    gap = 30
-    span = width + gap
-    x = 6 - int((now * BRANCH_SCROLL_PX_SEC) % span)
-    while x < SIZE - 6:
-        _outlined(draw, (x, y), text, font, color + (255,), halo + (255,), 3)
-        x += span
-    return y + height + 8
-
-def render_empty() -> Image.Image:
-    return Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 255))
-
-
-def render_agent(workspace: str, kind: str, status: str, host: str, now: float, branch: str = "") -> Image.Image:
-    image = Image.new("RGBA", (SIZE, SIZE), (8, 9, 12, 255))
+def _render_navigation(tile, face):
+    image = Image.new("RGBA", (SIZE, SIZE), face)
     draw = ImageDraw.Draw(image)
-    rgb = _kind_rgb(kind)
-    loud = status in ("blocked", "done")
-    pulse = breath(now) if status in ("working", "blocked", "done") else 1.0
-    if loud:
-        pulse = 0.22 + 0.78 * pulse
+    ink = "#ffffff"
+    _navigation_icon(draw, tile.role, ink)
+    if tile.machine_number:
+        draw.text((6, 5), str(tile.machine_number), font=_font(23), fill=ink)
+        if tile.selected:
+            draw.line(((112, 21), (119, 28), (135, 11)), fill=ink, width=5)
+    _label(draw, tile.title, 80, 32, ink)
+    waiting = tile.status == "blocked"
+    draw.rectangle((0, 105, SIZE, SIZE), fill=ALERT if waiting else SURFACE)
+    _label(draw, tile.detail, 124, 22, INK if waiting else "#e2e8ef")
+    return image
 
-    wash = {
-        "blocked": _mix((40, 8, 8), (150, 24, 24), pulse),
-        "done": _mix((36, 28, 6), (150, 120, 18), pulse),
-        "working": _mix((12, 14, 18), (36, 42, 52), pulse),
-        "idle": (10, 11, 14),
-    }.get(status, (10, 11, 14))
-    draw.rectangle((0, 0, SIZE, SIZE), fill=wash + (255,))
 
-    bar = rgb
-    header = 40 if loud else 36 if status == "working" else 32
-    draw.rectangle((0, 0, SIZE, header), fill=bar + (255,))
-    if status in ("working", "blocked", "done"):
-        glow = _mix(bar, (255, 255, 255), 0.28 * pulse)
-        draw.rectangle((0, header, SIZE, header + 3), fill=glow + (255,))
-
-    header_light = _luma(bar) >= 140
-    header_ink = (12, 12, 14) if header_light else (255, 255, 255)
-    header_halo = (255, 255, 255) if header_light else (0, 0, 0)
-    bits = []
-    if host and host != "local":
-        bits.append(host.split(".")[0].upper())
-    bits.append({"blocked": "WAIT", "done": "DONE", "working": "RUN", "idle": "IDLE"}.get(status, status.upper()))
-    meta = " ".join(bits)
-    meta_font = _font(22)
-    box = draw.textbbox((0, 0), meta, font=meta_font)
-    if box[2] - box[0] > SIZE - 8:
-        meta_font = _font(18)
-        box = draw.textbbox((0, 0), meta, font=meta_font)
-    mx = (SIZE - (box[2] - box[0])) // 2
-    my = max(2, (header - (box[3] - box[1])) // 2 - 2)
-    _outlined(draw, (mx, my), meta, meta_font, header_ink + (255,), header_halo + (255,), 2)
-
-    body_light = _luma(wash) >= 90
-    ink = (12, 12, 14) if body_light else (255, 255, 255)
-    halo = (255, 255, 255) if body_light else (0, 0, 0)
-    if status == "idle":
-        project_color = _mix(rgb, ink, 0.35)
+def render(tile: Tile) -> Image.Image:
+    if tile.role in ("machine", "switch"):
+        face = "#343a42" if tile.offline else HOST_FACES[(tile.machine_number - 1) % len(HOST_FACES)]
+        return _render_navigation(tile, face)
+    if tile.role in NAV_FACES:
+        return _render_navigation(tile, NAV_FACES[tile.role])
+    body, band, band_ink = AGENT_PALETTE.get(tile.status, UNKNOWN_PALETTE)
+    background = body if tile.role == "agent" else "#000000" if tile.role == "empty" else SURFACE
+    image = Image.new("RGBA", (SIZE, SIZE), background)
+    if tile.role == "empty":
+        return image
+    draw = ImageDraw.Draw(image)
+    if tile.role == "agent":
+        detail_ink = "#c2cfde"
+        if tile.status == "blocked":
+            accent = detail_ink = INK
+        elif tile.status == "idle":
+            accent = "#a3afb9"
+        else:
+            accent = KIND_COLORS.get(tile.kind, (226, 232, 240))
+        draw.rectangle((0, 0, SIZE, 34), fill=band)
+        # Preserve the state word when a host label needs abbreviating.
+        host, sep, state = tile.header.rpartition(" · ")
+        if sep:
+            host = host[:48]
+            font = _font(18)
+            room = SIZE - 14 - draw.textlength(sep + state, font=font)
+            if draw.textlength(host, font=font) > room:
+                while host and draw.textlength(host + "…", font=font) > room:
+                    host = host[:-1]
+                host += "…"
+        _label(draw, host + sep + state, 17, 22, band_ink)
+        name = " ".join(tile.title.replace("_", " ").split())
+        if len(name) > 10:
+            split = min((i for i in range(1, len(name)) if name[i - 1] in " -/"),
+                        key=lambda i: abs(i - len(name) / 2), default=(len(name) + 1) // 2)
+            _label(draw, name[:split].strip(), 62, 30, accent)
+            _label(draw, name[split:].strip(), 89, 30, accent)
+        else:
+            _label(draw, name, 76, 32, accent)
+        _label(draw, tile.detail, 122, 22, detail_ink)
     else:
-        project_color = rgb
-    if _luma(project_color) > 200 and not body_light:
-        project_color = _mix(project_color, (255, 255, 255), 0.15)
-    elif _luma(project_color) < 80 and body_light:
-        project_color = _mix(project_color, (20, 20, 20), 0.45)
-
-    lines = _project_lines(workspace)
-    font, _ = _fit(draw, lines, SIZE - 14, start=26)
-    line_h = font.size + 1
-    if branch:
-        branch_bottom = _draw_branch(draw, branch, now, header + 9, rgb, ink, halo)
-        available = max(1, SIZE - branch_bottom - 4)
-        block_h = line_h * len(lines)
-        y = branch_bottom + max(0, (available - block_h) // 2)
-    else:
-        block_h = line_h * len(lines)
-        y = header + max(4, (SIZE - header - block_h) // 2)
-    for line in lines:
-        box = draw.textbbox((0, 0), line, font=font)
-        x = (SIZE - (box[2] - box[0])) // 2
-        _outlined(draw, (x, y), line, font, project_color + (255,), halo + (255,), 2)
-        y += line_h
+        _label(draw, tile.title, 74, 30, "#d7dce3")
+        _label(draw, tile.detail, 117, 22, "#acb6c3")
     return image
